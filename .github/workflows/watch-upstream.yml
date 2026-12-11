@@ -1,0 +1,68 @@
+# Ctrlable keeps its own copy of this bridge as an add-on in Ctrlable/ha-addon
+# (appletv_siri_bridge, pinned to a commit of this project). This job watches
+# the original project and opens an issue here when it changes, so somebody
+# decides what to take: a fix for the Siri data stream, the one-utterance lock,
+# pairing... It never merges or updates anything by itself.
+name: Watch upstream
+
+on:
+  schedule:
+    - cron: "17 7 * * *"     # daily
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency: watch-upstream
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare with upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM: marcusadolfsson/appletv-siri-voice
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          seen="$(tr -d '[:space:]' < .github/upstream-seen 2>/dev/null || true)"
+          head="$(gh api "repos/$UPSTREAM/commits/HEAD" -q .sha)"
+          if [ "$head" = "$seen" ]; then echo "No change since ${seen:0:7}."; exit 0; fi
+
+          cmp="$(gh api "repos/$UPSTREAM/compare/${seen}...${head}")"
+          n="$(jq '.commits | length' <<<"$cmp")"
+          {
+            echo "The original project has **$n new commit(s)** since \`${seen:0:7}\` (what we last reviewed), up to \`${head:0:7}\`."
+            echo
+            echo "Compare: https://github.com/$UPSTREAM/compare/${seen}...${head}"
+            echo
+            echo "### Commits"
+            jq -r '.commits[] | "- [`\(.sha[0:7])`](\(.html_url)) \(.commit.message | split("\n")[0]) — \(.commit.author.name), \(.commit.author.date[0:10])"' <<<"$cmp"
+            echo
+            echo "### Files"
+            jq -r '.files[] | "- `\(.filename)` (\(.status), +\(.additions)/-\(.deletions))"' <<<"$cmp"
+            echo
+            if jq -e '[.files[].filename | startswith("appletv_siri_bridge/")] | any' <<<"$cmp" >/dev/null; then
+              echo "> **The add-on itself changed** (\`appletv_siri_bridge/\`). Ctrlable's copy is"
+              echo "> [Ctrlable/ha-addon/appletv_siri_bridge](https://github.com/Ctrlable/ha-addon/tree/main/appletv_siri_bridge);"
+              echo "> its \`UPSTREAM\` file says which commit it is built from."
+              echo
+            fi
+            echo "### To decide"
+            echo "- Does it fix something we see (the Siri data stream dropping, one utterance at a time across Apple TVs, pairing)?"
+            echo "- Take it into Ctrlable/ha-addon (bump the add-on version and \`UPSTREAM\`), or not, and why."
+          } > body.md
+
+          gh issue create --repo "$REPO" --label upstream \
+            --title "Upstream changed: $n commit(s), up to ${head:0:7}" --body-file body.md
+
+          echo "$head" > .github/upstream-seen
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/upstream-seen
+          git commit -m "Seen upstream ${head:0:7}"
+          git push
